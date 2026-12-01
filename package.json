@@ -1,12 +1,13 @@
 {
   "name": "tavern-tabletop-assistant",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "独立网页跑团助手：本地叙事演示、角色卡、骰子与团日志",
+  "description": "独立网页跑团助手：AI 主持人、角色卡、骰子与团日志",
   "scripts": {
     "start": "node scripts/serve.js",
     "build": "node scripts/build.js",
-    "check": "node --check app.js && node --check scripts/serve.js && node --check scripts/build.js"
+    "check": "node --check app.js && node --check scripts/ai.js && node --check scripts/serve.js && node --check scripts/build.js && node --check test/ai.test.js",
+    "test": "node test/ai.test.js"
   },
   "engines": {
     "node": ">=12.22.12",
