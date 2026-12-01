@@ -1,0 +1,9 @@
+/部署文档/
+/.env
+/.env.*
+!/.env.example
+/node_modules/
+/dist/
+*.log
+.DS_Store
+Thumbs.db
