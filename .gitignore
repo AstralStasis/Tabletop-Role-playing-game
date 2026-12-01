@@ -4,6 +4,12 @@
 !/.env.example
 /node_modules/
 /dist/
+/data/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+master.key
 *.log
 .DS_Store
 Thumbs.db

@@ -5,6 +5,10 @@ var http = require('http');
 var path = require('path');
 var url = require('url');
 var ai = require('./ai');
+var storeModule = require('./store');
+var multiplayerModule = require('./multiplayer');
+var accountAI = require('./account-ai');
+var network = require('./network');
 
 var files = {
   '/': { name: 'index.html', type: 'text/html; charset=utf-8' },
@@ -17,7 +21,31 @@ function createServer(options) {
   options = options || {};
   var projectRoot = options.root || path.resolve(__dirname, '..');
   var root = options.staticRoot || path.resolve(projectRoot, options.useDist ? 'dist' : '.');
-  var handleApi = ai.createApiHandler(options);
+  var store = null;
+  var multiplayer = null;
+  var handleAI = null;
+  var closing = false;
+  var settings = options.config || ai.readConfig(options);
+  var environment = options.env || process.env;
+  var fileEnv = {};
+  try { fileEnv = ai.parseEnv(fs.readFileSync(path.join(projectRoot, '.env'), 'utf8')); } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  var dataDir = options.dataDir || environment.DATA_DIR || fileEnv.DATA_DIR || path.join(projectRoot, 'data');
+  dataDir = path.resolve(projectRoot, dataDir);
+  var ready = storeModule.initializeStore({ dataDir: dataDir, defaultBaseUrl: settings.baseUrl, defaultModel: settings.model,
+    encryptionKey: options.encryptionKey }).then(function (initialized) {
+    store = initialized;
+    multiplayer = multiplayerModule.createMultiplayerHandler({ store: store, validateBaseUrl: async function (value) {
+      return (await network.resolvePublicTarget(value, { lookup: options.resolveHost })).baseUrl;
+    } });
+    handleAI = accountAI.createAccountApiHandler({ multiplayer: multiplayer, callModel: options.callModel,
+      callModels: options.callModels, resolveHost: options.resolveHost });
+    if (closing) multiplayer.close();
+    return true;
+  });
+  // A caller can inspect server.ready; also handle startup failures before listen.
+  ready.catch(function () {});
   var server = http.createServer(function (request, response) {
     function reply(status, text, extraHeaders) {
       if (response.writableEnded || response.destroyed) return;
@@ -45,7 +73,17 @@ function createServer(options) {
       return;
     }
 
-    if (handleApi(request, response, pathname)) return;
+    if (pathname === '/api' || pathname.indexOf('/api/') === 0) {
+      ready.then(async function () {
+        if (closing) { request.resume(); reply(503, 'Server is shutting down\n'); return; }
+        if (await multiplayer(request, response, pathname)) return;
+        handleAI(request, response, pathname);
+      }).catch(function () {
+        request.resume();
+        ai.sendJson(response, 503, { error: { code: 'SERVER_UNAVAILABLE', message: '账户服务暂时不可用，请联系部署者检查数据库或服务状态。' } });
+      });
+      return;
+    }
 
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       reply(405, 'Method Not Allowed\n', { Allow: 'GET, HEAD' });
@@ -81,6 +119,17 @@ function createServer(options) {
       response.end(request.method === 'HEAD' ? undefined : content);
     });
   });
+  server.ready = ready;
+  var nativeClose = server.close;
+  server.close = function (callback) {
+    closing = true;
+    if (multiplayer) multiplayer.close();
+    return nativeClose.call(server, function (error) {
+      ready.then(function () { if (store) store.close(); }, function () {}).then(function () {
+        if (callback) callback(error);
+      });
+    });
+  };
   server.setTimeout(110000);
   return server;
 }
@@ -98,12 +147,19 @@ if (require.main === module) {
       console.error('Unable to start server: ' + error.message);
       process.exitCode = 1;
     });
-    server.listen(port, host, function () {
+    server.ready.then(function () { server.listen(port, host, function () {
       var address = server.address();
       var displayHost = host.indexOf(':') === -1 ? host : '[' + host + ']';
       console.log('Tavern is ready at http://' + displayHost + ':' + address.port);
       console.log('Serving ' + path.resolve(__dirname, '..', useDist ? 'dist' : '.'));
+      console.log('Accounts and rooms: SQLite, single-process mode');
+    }); }).catch(function (error) {
+      console.error('Unable to initialize accounts: ' + error.message);
+      process.exitCode = 1;
     });
+    function shutdown() { server.close(function () { process.exitCode = 0; }); }
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
   }
 }
 

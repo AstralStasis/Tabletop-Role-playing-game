@@ -10,7 +10,16 @@ var vm = require('vm');
 var ai = require('../scripts/ai');
 var createServer = require('../scripts/serve').createServer;
 var cases = [];
-var config = { baseUrl: 'https://mock.invalid', model: 'gpt-6.1-sol', apiKey: 'test-provider-secret', accessToken: 'test-site-secret' };
+var config = { baseUrl: 'https://provider.example.com', model: 'gpt-6.1-sol', apiKey: 'test-provider-secret', accessToken: 'test-site-secret' };
+var appCookies = new Map();
+function publicDns(host, options, callback) { callback(null, [{ address: '93.184.216.34', family: 4 }]); }
+function removeDirectory(directory) {
+  fs.readdirSync(directory).forEach(function (name) {
+    var entry = path.join(directory, name);
+    if (fs.statSync(entry).isDirectory()) removeDirectory(entry); else fs.unlinkSync(entry);
+  });
+  fs.rmdirSync(directory);
+}
 
 function test(name, run) { cases.push({ name: name, run: run }); }
 function frame(type, extra) { return 'event: ' + type + '\ndata: ' + JSON.stringify(Object.assign({ type: type }, extra)) + '\n\n'; }
@@ -38,7 +47,7 @@ function request(port, pathname, options) {
     if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
     headers['Content-Length'] = Buffer.byteLength(source);
   }
-  if (options.auth !== false) headers.Authorization = 'Bearer ' + (options.token || config.accessToken);
+  if (options.auth !== false && appCookies.has(port)) headers.Cookie = options.token && options.token !== config.accessToken ? 'tavern_session=wrong' : appCookies.get(port);
   return new Promise(function (resolve, reject) {
     var req = http.request({ hostname: '127.0.0.1', port: port, path: pathname, method: options.method || (source ? 'POST' : 'GET'), headers: headers }, function (res) {
       var parts = [];
@@ -57,9 +66,19 @@ function request(port, pathname, options) {
   });
 }
 async function withApp(callModel, run, changes) {
-  var server = createServer({ config: Object.assign({}, config, changes || {}), callModel: callModel });
+  var current = Object.assign({}, config, changes || {});
+  var directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-ai-test-'));
+  var server = createServer({ config: current, callModel: callModel, dataDir: directory, resolveHost: publicDns });
+  await server.ready;
   var port = await listen(server);
-  try { await run(port); } finally { await close(server); }
+  try {
+    var registration = await request(port, '/api/auth/register', { auth: false, body: { username: 'ai_tester', displayName: '测试玩家', password: 'test-password-12' } });
+    assert.strictEqual(registration.status, 201);
+    appCookies.set(port, registration.headers['set-cookie'][0].split(';')[0]);
+    var saved = await request(port, '/api/settings/ai', { method: 'PUT', body: { baseUrl: current.baseUrl, model: current.model, apiKey: current.apiKey } });
+    assert.strictEqual(saved.status, 200);
+    await run(port);
+  } finally { appCookies.delete(port); await close(server); removeDirectory(directory); }
 }
 function publicError(result, status, code) {
   assert.strictEqual(result.status, status);
@@ -171,7 +190,7 @@ test('HTTP gateway accumulates split SSE, sends only provider credentials and is
       assert.strictEqual(seen[0].url, '/v1/responses');
       assert.strictEqual(seen[0].headers.authorization, 'Bearer ' + config.apiKey);
       assert.strictEqual(JSON.stringify(seen[0]).indexOf(config.accessToken), -1);
-      assert.strictEqual(seen[0].headers['user-agent'], 'TavernTabletopAssistant/1.1.0');
+      assert.strictEqual(seen[0].headers['user-agent'], 'TavernTabletopAssistant/1.2.0');
       var probe = await request(port, '/api/ai/test', { body: { messages: [{ role: 'user', content: 'PRIVATE_CAMPAIGN_DATA' }] } });
       assert.deepStrictEqual(probe.body, { ok: true, model: config.model });
       assert.strictEqual(JSON.stringify(seen[1].body).indexOf('PRIVATE_CAMPAIGN_DATA'), -1);
@@ -182,8 +201,8 @@ test('HTTP gateway accumulates split SSE, sends only provider credentials and is
 test('gateway rejects missing/wrong auth, unsafe origins, invalid bodies and static-file probing', async function () {
   var calls = 0;
   await withApp(function () { calls++; return Promise.resolve('unexpected'); }, async function (port) {
-    publicError(await request(port, '/api/chat', { body: chat(), auth: false }), 401, 'ACCESS_DENIED');
-    publicError(await request(port, '/api/chat', { body: chat(), token: 'wrong' }), 401, 'ACCESS_DENIED');
+    publicError(await request(port, '/api/chat', { body: chat(), auth: false }), 401, 'AUTH_REQUIRED');
+    publicError(await request(port, '/api/chat', { body: chat(), token: 'wrong' }), 401, 'AUTH_REQUIRED');
     publicError(await request(port, '/api/chat', { body: chat(), headers: { Origin: 'https://other.invalid' } }), 403, 'ORIGIN_FORBIDDEN');
     publicError(await request(port, '/api/chat', { raw: '{bad}' }), 400, 'INVALID_JSON');
     publicError(await request(port, '/api/chat', { body: chat(), headers: { 'Content-Type': 'text/plain' } }), 415, 'UNSUPPORTED_MEDIA_TYPE');
@@ -261,9 +280,9 @@ test('same-origin forwarding, global concurrency and source rate limit are enfor
     publicError(await request(port, '/api/chat', { body: chat() }), 429, 'RATE_LIMITED');
     assert.strictEqual(calls, 12);
   });
-  await withApp(function () { throw new Error('must not call'); }, async function (port) {
-    for (var i = 0; i < 12; i++) publicError(await request(port, '/api/chat', { body: chat(), token: 'wrong' }), 401, 'ACCESS_DENIED');
-    publicError(await request(port, '/api/chat', { body: chat() }), 429, 'RATE_LIMITED');
+  await withApp(function () { return Promise.resolve('有效会话仍可请求'); }, async function (port) {
+    for (var i = 0; i < 12; i++) publicError(await request(port, '/api/chat', { body: chat(), token: 'wrong' }), 401, 'AUTH_REQUIRED');
+    assert.strictEqual((await request(port, '/api/chat', { body: chat() })).status, 200);
     assert.strictEqual((await request(port, '/api/chat', { body: chat(), token: 'wrong', headers: { 'X-Real-IP': '198.51.100.9' } })).status, 401);
   });
 });
@@ -304,7 +323,10 @@ test('frontend limits real-AI history and survives denied browser storage', asyn
 // Local browser fixture: fake transport only; never contacts an external model.
 async function startFixture() {
   var failedOnce = false;
-  var server = createServer({ config: config, callModel: function (current, payload) {
+  var directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tavern-browser-fixture-'));
+  var server = createServer({ config: config, dataDir: directory, resolveHost: publicDns,
+    callModels: function () { return Promise.resolve([{ id: 'gpt-6.1-sol' }, { id: 'tabletop-test-model' }]); },
+    callModel: function (current, payload) {
     var last = payload.input[payload.input.length - 1].content;
     return new Promise(function (resolve, reject) {
       setTimeout(function () {

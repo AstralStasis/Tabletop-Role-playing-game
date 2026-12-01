@@ -8,7 +8,7 @@ var path = require('path');
 
 var DEFAULT_BASE_URL = 'https://api.xingchiapi.com';
 var DEFAULT_MODEL = 'gpt-6.1-sol';
-var USER_AGENT = 'TavernTabletopAssistant/1.1.0';
+var USER_AGENT = 'TavernTabletopAssistant/1.2.0';
 var LIMITS = {
   bodyBytes: 96 * 1024,
   upstreamBytes: 2 * 1024 * 1024,
@@ -254,7 +254,7 @@ function parseUpstreamBody(body, contentType) {
 }
 
 function upstreamStatusError(status) {
-  if (status === 401) return apiError(502, 'UPSTREAM_AUTH_FAILED', '上游 API 密钥无效或已失效，请检查服务器密钥配置。');
+  if (status === 401) return apiError(502, 'UPSTREAM_AUTH_FAILED', '上游 API 密钥无效或已失效，请检查你的 AI 密钥配置。');
   if (status === 403) return apiError(502, 'UPSTREAM_ACCESS_DENIED', '上游服务拒绝访问，请核对账号权限、模型权限或客户端准入要求。');
   if (status === 429) return apiError(429, 'UPSTREAM_RATE_LIMITED', '上游服务额度不足或请求过于频繁，请稍后重试。');
   if (status >= 500) return apiError(502, 'UPSTREAM_UNAVAILABLE', '上游模型服务暂时不可用，请稍后重试。');
@@ -284,10 +284,12 @@ function requestResponses(config, payload, options) {
     try {
       request = requestFunction({
         protocol: target.protocol,
-        hostname: target.hostname,
+        hostname: target.hostname.replace(/^\[|\]$/g, ''),
         port: target.port || 443,
         path: target.pathname,
         method: 'POST',
+        lookup: options.lookup,
+        agent: false,
         headers: {
           Authorization: 'Bearer ' + config.apiKey,
           'Content-Type': 'application/json',
@@ -546,8 +548,11 @@ module.exports = {
   makePayload: makePayload,
   outputText: outputText,
   parseUpstreamBody: parseUpstreamBody,
+  upstreamStatusError: upstreamStatusError,
   requestResponses: requestResponses,
   clientAddress: clientAddress,
   sameOrigin: sameOrigin,
+  sendJson: sendJson,
+  readJson: readJson,
   createApiHandler: createApiHandler
 };
